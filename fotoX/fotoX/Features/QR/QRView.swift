@@ -15,7 +15,7 @@ struct QRView: View {
     let services: ServiceContainer
     let testableServices: TestableServiceContainer
     
-    @State private var viewModel: QRViewModel?
+    @State private var viewModel: QRViewModel<LocalSessionService>?
     @State private var showDoneAnimation = false
     @State private var autoReturnTimer: Timer?
     
@@ -33,11 +33,17 @@ struct QRView: View {
                         // Logo
                         logoSection
                         
+                        // Captured strips
+                        capturedStripsSection(geometry: geometry)
+                        
                         // QR Code
                         qrCodeSection(geometry: geometry)
                         
                         // URL display
                         urlSection
+
+                        // Upload status
+                        uploadStatusSection
                         
                         // Email section
                         if let viewModel = viewModel {
@@ -61,6 +67,68 @@ struct QRView: View {
         }
         .onDisappear {
             autoReturnTimer?.invalidate()
+        }
+    }
+
+    private var stripAspectRatio: CGFloat {
+        appState.resolvedCaptureAspectRatio.widthToHeight
+    }
+    
+    // MARK: - Captured Strips
+    
+    @ViewBuilder
+    private func capturedStripsSection(geometry: GeometryProxy) -> some View {
+        let strips = appState.capturedStrips
+        if !strips.isEmpty {
+            VStack(spacing: 12) {
+                Text("Your Photos")
+                    .font(.headline)
+                    .foregroundStyle(theme.accent.opacity(0.8))
+
+                StripCompositeView(
+                    slots: stripSlots(),
+                    footerText: stripFooterText(),
+                    slotAspectRatio: stripAspectRatio
+                ) { slot in
+                    stripSlotContent(slot: slot, strips: strips)
+                }
+                .frame(width: stripSize(for: geometry).width, height: stripSize(for: geometry).height)
+            }
+        }
+    }
+
+    private func stripSlots() -> [StripSlot] {
+        (0..<3).map { StripSlot(id: $0, isVideo: false) }
+    }
+
+    private func stripFooterText() -> String {
+        theme.stripFooterText ?? appState.selectedEvent?.name ?? "FotoX"
+    }
+
+    private func stripSize(for geometry: GeometryProxy) -> CGSize {
+        let maxWidth = min(geometry.size.width * 0.6, 320)
+        let maxHeight = geometry.size.height * 0.5
+        return StripCompositeMetrics.sizeThatFits(
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            slotCount: 3,
+            slotAspectRatio: stripAspectRatio
+        )
+    }
+
+    @ViewBuilder
+    private func stripSlotContent(slot: StripSlot, strips: [CapturedStrip]) -> some View {
+        if let strip = strips.first(where: { $0.stripIndex == slot.id }),
+           let image = UIImage(data: strip.photoData) {
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+        } else {
+            ZStack {
+                theme.secondary.opacity(0.4)
+                Image(systemName: "photo")
+                    .foregroundStyle(theme.accent.opacity(0.5))
+            }
         }
     }
     
@@ -208,10 +276,33 @@ struct QRView: View {
             }
         }
     }
+
+    private var uploadStatusSection: some View {
+        Group {
+            if appState.totalAssetsToUpload > 0 {
+                let remaining = appState.totalAssetsToUpload - appState.assetsUploaded
+                let isComplete = remaining <= 0
+
+                HStack(spacing: 8) {
+                    Image(systemName: isComplete ? "checkmark.circle.fill" : "arrow.triangle.2.circlepath")
+                        .foregroundStyle(isComplete ? .green : theme.primary)
+                    Text(isComplete ? "Uploads complete" : "Uploading \(appState.assetsUploaded)/\(appState.totalAssetsToUpload)")
+                        .font(.caption)
+                        .foregroundStyle(theme.accent.opacity(0.8))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(
+                    Capsule()
+                        .fill(theme.secondary.opacity(0.5))
+                )
+            }
+        }
+    }
     
     // MARK: - Email Section
     
-    private func emailSection(viewModel: QRViewModel) -> some View {
+    private func emailSection(viewModel: QRViewModel<LocalSessionService>) -> some View {
         VStack(spacing: 16) {
             if viewModel.emailSubmitted {
                 // Success state
@@ -340,7 +431,7 @@ struct QRView: View {
     
     private func setupViewModel() {
         let vm = QRViewModel(sessionService: services.sessionService, testableServices: testableServices)
-        vm.setup(qrData: appState.qrCodeData, session: appState.currentSession)
+        vm.setup(session: appState.currentSession)
         viewModel = vm
         
         // Fetch QR if not available
@@ -370,4 +461,3 @@ struct QRView: View {
         .environment(AppState())
         .withTheme(.default)
 }
-

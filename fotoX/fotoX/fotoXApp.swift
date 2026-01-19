@@ -33,6 +33,7 @@ struct fotoXApp: App {
 }
 
 /// Root view that handles navigation based on app state
+@MainActor
 struct RootView: View {
     @Environment(AppState.self) private var appState
     let services: ServiceContainer
@@ -54,11 +55,7 @@ struct RootView: View {
                     .transition(.opacity)
                 
             case .capture:
-                CaptureView()
-                    .transition(.opacity)
-                
-            case .uploading:
-                UploadView(services: services, testableServices: testableServices)
+                CaptureView(services: services)
                     .transition(.opacity)
                 
             case .qrDisplay:
@@ -68,14 +65,57 @@ struct RootView: View {
             case .settings:
                 SettingsView()
                     .transition(.opacity)
+                
+            case .gallery:
+                if let eventId = appState.selectedEvent?.id {
+                    GalleryView(eventId: eventId)
+                        .transition(.opacity)
+                }
+            }
+
+            GeometryReader { geometry in
+                Color.clear
+                    .onAppear {
+                        appState.updateLayoutOrientation(for: geometry.size)
+                    }
+                    .onChange(of: geometry.size) { _, newSize in
+                        appState.updateLayoutOrientation(for: newSize)
+                    }
+                    .allowsHitTesting(false)
             }
         }
         .animation(.easeInOut(duration: 0.3), value: appState.currentRoute)
+        .fotoXStatusBarHidden()
+        .task {
+            await services.uploadQueueWorker.startProcessing(
+                onProgress: { sessionId in
+                    if appState.currentSession?.sessionId == sessionId {
+                        appState.assetUploaded()
+                    }
+                },
+                onError: { sessionId, error in
+                    if sessionId.isEmpty || appState.currentSession?.sessionId == sessionId {
+                        appState.uploadFailed(error: error)
+                    }
+                }
+            )
+        }
         .sheet(isPresented: Binding(
             get: { appState.showSettings },
             set: { appState.showSettings = $0 }
         )) {
             SettingsView()
+                .fotoXStatusBarHidden()
+        }
+        .sheet(isPresented: Binding(
+            get: { appState.showGallery },
+            set: { appState.showGallery = $0 }
+        )) {
+            if let eventId = appState.selectedEvent?.id {
+                GalleryView(eventId: eventId)
+                    .environment(appState)
+                    .fotoXStatusBarHidden()
+            }
         }
         .alert(
             "Error",

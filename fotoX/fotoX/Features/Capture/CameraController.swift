@@ -10,10 +10,49 @@ import UIKit
 
 /// Delegate protocol for camera events
 protocol CameraControllerDelegate: AnyObject {
-    func cameraController(_ controller: CameraController, didStartRecording url: URL)
-    func cameraController(_ controller: CameraController, didFinishRecording url: URL)
-    func cameraController(_ controller: CameraController, didCapturePhoto data: Data)
-    func cameraController(_ controller: CameraController, didFailWithError error: CameraError)
+    func cameraController(_ controller: any CameraControlling, didStartRecording url: URL)
+    func cameraController(_ controller: any CameraControlling, didFinishRecording url: URL)
+    func cameraController(_ controller: any CameraControlling, didCapturePhoto data: Data)
+    func cameraController(_ controller: any CameraControlling, didFailWithError error: CameraError)
+}
+
+/// Protocol abstracting camera functionality for testability and simulator support
+protocol CameraControlling: AnyObject, Sendable {
+    /// Delegate for camera events
+    var delegate: CameraControllerDelegate? { get set }
+
+    /// The preview layer for displaying camera feed (nil for simulator)
+    var previewLayer: AVCaptureVideoPreviewLayer? { get }
+
+    /// Whether the camera is currently recording
+    var isRecording: Bool { get }
+
+    /// Whether this is a simulator camera (for UI adaptation)
+    var isSimulator: Bool { get }
+
+    /// Sets up the camera
+    func setup() async throws
+
+    /// Starts the capture session
+    func startSession()
+
+    /// Stops the capture session
+    func stopSession()
+
+    /// Starts video recording
+    func startRecording() throws
+
+    /// Stops video recording
+    func stopRecording()
+
+    /// Captures a photo
+    func capturePhoto() async throws -> Data
+
+    /// Updates capture aspect ratio and orientation
+    func updateCaptureAspectRatio(_ aspectRatio: CaptureAspectRatio, orientation: LayoutOrientation)
+
+    /// Cleans up temporary files
+    func cleanupTempFiles()
 }
 
 /// Camera-related errors
@@ -44,22 +83,34 @@ enum CameraError: Error, LocalizedError {
 }
 
 /// Controller for camera operations (video recording + photo capture)
-final class CameraController: NSObject, @unchecked Sendable {
+final class CameraController: NSObject, CameraControlling, @unchecked Sendable {
+    // MARK: - Constants
+
+    /// Video rotation angle for portrait orientation (degrees clockwise)
+    private static let portraitRotationAngle: CGFloat = 270
+    private static let landscapeRotationAngle: CGFloat = 0
+
     // MARK: - Properties
-    
+
     weak var delegate: CameraControllerDelegate?
-    
+
     /// The capture session
     let captureSession = AVCaptureSession()
-    
+
     /// Preview layer for displaying camera feed
     private(set) var previewLayer: AVCaptureVideoPreviewLayer?
-    
+
     /// Current recording URL
     private var currentRecordingURL: URL?
-    
+
     /// Whether currently recording
     private(set) var isRecording = false
+
+    /// Whether this is a simulator camera
+    var isSimulator: Bool { false }
+
+    /// Current capture aspect ratio (resolved)
+    private var currentAspectRatio: CaptureAspectRatio = .ratio9x16
     
     /// Video output for recording
     private var movieOutput: AVCaptureMovieFileOutput?
@@ -167,9 +218,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             
             // Configure video orientation for portrait
             if let connection = movieOutput.connection(with: .video) {
-                if connection.isVideoRotationAngleSupported(90) {
-                    connection.videoRotationAngle = 90
-                }
+                applyRotation(to: connection)
                 if connection.isVideoMirroringSupported {
                     connection.isVideoMirrored = true // Mirror front camera
                 }
@@ -190,9 +239,7 @@ final class CameraController: NSObject, @unchecked Sendable {
             
             // Configure orientation
             if let connection = photoOutput.connection(with: .video) {
-                if connection.isVideoRotationAngleSupported(90) {
-                    connection.videoRotationAngle = 90
-                }
+                applyRotation(to: connection)
                 if connection.isVideoMirroringSupported {
                     connection.isVideoMirrored = true
                 }
@@ -207,6 +254,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         // Create preview layer
         let previewLayer = AVCaptureVideoPreviewLayer(session: captureSession)
         previewLayer.videoGravity = .resizeAspectFill
+        
+        // Configure preview orientation
+        if let connection = previewLayer.connection {
+            applyRotation(to: connection)
+        }
+        
         self.previewLayer = previewLayer
     }
     
@@ -245,11 +298,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         
         currentRecordingURL = videoURL
         isRecording = true
-        
+
         sessionQueue.async { [weak self] in
-            movieOutput.startRecording(to: videoURL, recordingDelegate: self!)
+            guard let self = self else { return }
+            movieOutput.startRecording(to: videoURL, recordingDelegate: self)
         }
-        
+
         delegate?.cameraController(self, didStartRecording: videoURL)
     }
     
@@ -287,6 +341,24 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
         }
     }
+
+    func updateCaptureAspectRatio(_ aspectRatio: CaptureAspectRatio, orientation: LayoutOrientation) {
+        let resolved = aspectRatio.resolved(for: orientation)
+        currentAspectRatio = resolved
+
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if let connection = self.movieOutput?.connection(with: .video) {
+                self.applyRotation(to: connection)
+            }
+            if let connection = self.photoOutput?.connection(with: .video) {
+                self.applyRotation(to: connection)
+            }
+            if let connection = self.previewLayer?.connection {
+                self.applyRotation(to: connection)
+            }
+        }
+    }
     
     // MARK: - Utilities
     
@@ -318,6 +390,22 @@ final class CameraController: NSObject, @unchecked Sendable {
             }
         } catch {
             print("Failed to cleanup temp files: \(error)")
+        }
+    }
+
+    private func applyRotation(to connection: AVCaptureConnection) {
+        let angle = rotationAngle(for: currentAspectRatio.preferredOrientation)
+        if connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+        }
+    }
+
+    private func rotationAngle(for orientation: LayoutOrientation) -> CGFloat {
+        switch orientation {
+        case .portrait:
+            return Self.portraitRotationAngle
+        case .landscape:
+            return Self.landscapeRotationAngle
         }
     }
 }
@@ -362,4 +450,3 @@ extension CameraController: AVCapturePhotoCaptureDelegate {
         delegate?.cameraController(self, didCapturePhoto: data)
     }
 }
-

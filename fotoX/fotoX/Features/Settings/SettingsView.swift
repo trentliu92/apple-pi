@@ -26,10 +26,13 @@ struct SettingsView: View {
                     VStack(spacing: 24) {
                         // Connection settings
                         connectionSection
-                        
+
+                        // Capture settings
+                        captureSettingsSection
+
                         // App info
                         appInfoSection
-                        
+
                         // Danger zone
                         dangerZoneSection
                     }
@@ -48,7 +51,8 @@ struct SettingsView: View {
                 
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("Save") {
-                        if viewModel.saveBaseURL() {
+                        if viewModel.saveSettings() {
+                            appState.captureAspectRatioSetting = viewModel.captureAspectRatioSetting
                             updateAPIClient()
                             dismiss()
                         }
@@ -72,7 +76,7 @@ struct SettingsView: View {
     
     private var connectionSection: some View {
         VStack(alignment: .leading, spacing: 16) {
-            sectionHeader(title: "Pi Connection", icon: "network")
+            sectionHeader(title: "Worker Connection", icon: "network")
             
             VStack(spacing: 12) {
                 // URL input
@@ -81,7 +85,7 @@ struct SettingsView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     
-                    TextField("http://booth.local/api", text: $viewModel.baseURLString)
+                    TextField("https://your-worker.workers.dev", text: $viewModel.baseURLString)
                         .textFieldStyle(.plain)
                         .keyboardType(.URL)
                         .autocapitalization(.none)
@@ -105,6 +109,32 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
+                }
+
+                // Presign token
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Presign Token")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+
+                    SecureField("Shared presign token", text: $viewModel.presignToken)
+                        .textFieldStyle(.plain)
+                        .autocapitalization(.none)
+                        .autocorrectionDisabled()
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Color(UIColor.systemBackground))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(Color.gray.opacity(0.2), lineWidth: 1)
+                        )
+
+                    Text("Required for uploads via /presign")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 
                 // Test connection button
@@ -181,9 +211,158 @@ struct SettingsView: View {
                 .fill(result == .success ? Color.green.opacity(0.1) : Color.red.opacity(0.1))
         )
     }
-    
+
+    // MARK: - Capture Settings Section
+
+    private var captureSettingsSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            sectionHeader(title: "Capture Settings", icon: "video.circle")
+
+            VStack(spacing: 0) {
+                // Video duration control
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Video Duration")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+
+                        Text("Length of each video recording")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 12) {
+                        Text("\(Int(viewModel.videoDuration))s")
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .frame(minWidth: 40, alignment: .trailing)
+
+                        Stepper("", value: $viewModel.videoDuration, in: 3...10, step: 1)
+                            .labelsHidden()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider()
+                    .padding(.leading, 16)
+
+                // Review duration control
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Review Duration")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+
+                        Text("Time to preview each strip before advancing")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 12) {
+                        Text("\(Int(viewModel.stripReviewDuration))s")
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(.primary)
+                            .frame(minWidth: 40, alignment: .trailing)
+
+                        Stepper("", value: $viewModel.stripReviewDuration, in: 5...30, step: 1)
+                            .labelsHidden()
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider()
+                    .padding(.leading, 16)
+
+                // Capture aspect ratio control
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Capture Aspect Ratio")
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+
+                    Picker("Capture Aspect Ratio", selection: $viewModel.captureAspectRatioSetting) {
+                        ForEach(CaptureAspectRatio.allCases) { ratio in
+                            Text(ratio.displayName).tag(ratio)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("captureAspectRatioPicker")
+
+                    Text("Auto uses 9:16 in portrait and 16:9 in landscape. Landscape recommended: 16:9 for video, 4:3 for photos/prints.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider()
+                    .padding(.leading, 16)
+
+                // Manual advance toggle
+                Toggle(isOn: $viewModel.manualAdvanceAfterReview) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Manual Advance")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+
+                        Text("Require operator to tap Continue (disables auto-advance)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider()
+                    .padding(.leading, 16)
+
+                // Auto-advance without review toggle
+                Toggle(isOn: $viewModel.autoAdvanceWithoutReview) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Auto-Advance Without Review")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+
+                        Text("Show a brief preview and skip review controls")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+
+                Divider()
+                    .padding(.leading, 16)
+
+                // Keep files toggle
+                Toggle(isOn: $viewModel.keepFilesAfterUpload) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Keep Files After Upload")
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+
+                        Text("Photos and videos remain on device after uploading")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color(UIColor.secondarySystemGroupedBackground))
+            )
+        }
+    }
+
     // MARK: - App Info Section
-    
+
     private var appInfoSection: some View {
         VStack(alignment: .leading, spacing: 16) {
             sectionHeader(title: "App Info", icon: "info.circle")
@@ -194,10 +373,26 @@ struct SettingsView: View {
                 infoRow(label: "Build", value: appBuild)
                 Divider().padding(.leading, 16)
                 infoRow(label: "Current Event", value: appState.selectedEvent?.name ?? "None")
-                
+
                 if appState.currentSession != nil {
                     Divider().padding(.leading, 16)
                     infoRow(label: "Active Session", value: "Yes")
+                }
+
+                Divider().padding(.leading, 16)
+                NavigationLink {
+                    StripPreviewView()
+                        .environment(appState)
+                } label: {
+                    HStack {
+                        Text("Preview Strip")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
             }
             .background(
@@ -301,4 +496,3 @@ struct SettingsView: View {
     SettingsView()
         .environment(AppState())
 }
-
