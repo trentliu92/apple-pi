@@ -12,9 +12,16 @@ struct CaptureView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.appTheme) private var theme
     @Environment(\.themeAssets) private var themeAssets
+    @Environment(\.themeComponents) private var themeComponents: any ThemeComponentProvider
+    let services: ServiceContainer
     
     @State private var viewModel = CaptureViewModel()
     @State private var showFlash = false
+    @State private var volumeButtonHandler = VolumeButtonHandler()
+
+    private var isReviewing: Bool {
+        viewModel.stripState == .complete && (viewModel.pendingStrip != nil || viewModel.isSessionComplete)
+    }
     
     var body: some View {
         GeometryReader { geometry in
@@ -27,16 +34,59 @@ struct CaptureView: View {
                 
                 // Flash effect
                 PhotoFlashView(isFlashing: $showFlash)
+
+                // Volume HUD suppressor when Bluetooth button is enabled
+                if WorkerConfiguration.bluetoothButtonEnabled() {
+                    VolumeHUDSuppressor()
+                        .frame(width: 1, height: 1)
+                }
             }
         }
         .task {
+            viewModel.updateAspectRatioSetting(
+                appState.captureAspectRatioSetting,
+                orientation: appState.layoutOrientation
+            )
             await viewModel.setupCamera()
+
+            // Start volume button listening if enabled
+            if WorkerConfiguration.bluetoothButtonEnabled() {
+                volumeButtonHandler.onVolumeButtonPressed = {
+                    _ = viewModel.handleVolumeButtonPress()
+                }
+                volumeButtonHandler.startListening()
+            }
         }
         .onDisappear {
-            viewModel.cleanup()
+            volumeButtonHandler.stopListening()
+            viewModel.cleanup(deleteTemporaryFiles: false)
+        }
+        .onChange(of: appState.captureAspectRatioSetting) { _, newValue in
+            viewModel.updateAspectRatioSetting(newValue, orientation: appState.layoutOrientation)
+        }
+        .onChange(of: appState.layoutOrientation) { _, newValue in
+            viewModel.updateAspectRatioSetting(appState.captureAspectRatioSetting, orientation: newValue)
         }
         .onChange(of: viewModel.stripState) { oldState, newState in
             handleStateChange(from: oldState, to: newState)
+        }
+        .onChange(of: viewModel.isSessionComplete) { _, isComplete in
+            // When complete, show the summary review screen so the operator can
+            // pick a strip frame (and optionally retake) before uploading.
+            _ = isComplete
+        }
+        .alert(
+            "Processing Error",
+            isPresented: Binding(
+                get: { viewModel.videoProcessingError != nil },
+                set: { if !$0 { viewModel.videoProcessingError = nil } }
+            )
+        ) {
+            Button("OK") {
+                viewModel.videoProcessingError = nil
+            }
+        } message: {
+            Text(viewModel.videoProcessingError ?? "")
         }
     }
     
@@ -46,11 +96,19 @@ struct CaptureView: View {
         ZStack {
             // Dark background
             Color.black.ignoresSafeArea()
-            
-            // Camera preview
-            CameraPreview(cameraController: viewModel.cameraController)
+
+            // Camera preview (uses SimulatorPreviewView when in simulator)
+            if viewModel.cameraController.isSimulator {
+                SimulatorPreviewView()
+                    .ignoresSafeArea()
+            } else {
+                CameraPreview(
+                    cameraController: viewModel.cameraController,
+                    isReady: viewModel.isCameraReady
+                )
                 .ignoresSafeArea()
-            
+            }
+
             // Frame overlay if available
             if let frame = themeAssets?.photoFrame {
                 frame
@@ -66,37 +124,7 @@ struct CaptureView: View {
     
     @ViewBuilder
     private func overlayLayer(geometry: GeometryProxy) -> some View {
-        if viewModel.showingSummary {
-            // Summary view
-            CaptureSummaryView(
-                strips: viewModel.getCapturedStrips(),
-                onRetake: { index in
-                    viewModel.retakeStrip(at: index)
-                },
-                onFinish: {
-                    finishCapture()
-                }
-            )
-            .transition(.opacity)
-        } else if viewModel.isReviewing, let lastStrip = viewModel.capturedStrips.last {
-            // Review view
-            StripReviewView(
-                stripIndex: lastStrip.stripIndex,
-                videoURL: lastStrip.videoURL,
-                photoData: lastStrip.photoData,
-                onRetake: {
-                    viewModel.retakeCurrentStrip()
-                },
-                onContinue: {
-                    viewModel.continueToNext()
-                },
-                isLastStrip: viewModel.currentStripIndex >= viewModel.config.stripCount - 1
-            )
-            .transition(.opacity)
-        } else {
-            // Capture UI
-            captureOverlay(geometry: geometry)
-        }
+        captureOverlay(geometry: geometry)
     }
     
     // MARK: - Capture Overlay
@@ -105,9 +133,11 @@ struct CaptureView: View {
     private func captureOverlay(geometry: GeometryProxy) -> some View {
         ZStack {
             // Top bar
-            VStack {
-                topBar
-                Spacer()
+            if !isReviewing {
+                VStack {
+                    topBar
+                    Spacer()
+                }
             }
             
             // State-specific overlays
@@ -116,31 +146,72 @@ struct CaptureView: View {
                 readyOverlay
                 
             case .countdown(let remaining):
-                CountdownView(number: remaining, isPhotoCountdown: false)
+                ThemedCountdownOverlay(number: remaining)
                 
             case .recording(let elapsed):
-                recordingOverlay(elapsed: elapsed, geometry: geometry)
-                
+                ZStack {
+                    recordingOverlay(elapsed: elapsed, geometry: geometry)
+
+                    // Show countdown overlay during final seconds of recording
+                    if let countdownRemaining = viewModel.recordingCountdownRemaining {
+                        ThemedCountdownOverlay(number: countdownRemaining)
+                    }
+                }
+
             case .processingVideo, .processingPhoto:
-                processingOverlay
-                
-            case .photoCountdown(let remaining):
-                CountdownView(number: remaining, isPhotoCountdown: true)
-                
+                EmptyView() // Camera preview stays visible during processing
+
             case .capturingPhoto:
                 Color.clear // Flash will handle this
                 
             case .complete:
-                EmptyView()
+                if let pendingStrip = viewModel.pendingStrip {
+                    StripReviewView(
+                        stripIndex: pendingStrip.stripIndex,
+                        stripCount: viewModel.config.stripCount,
+                        videoURL: pendingStrip.videoURL,
+                        photoData: pendingStrip.photoData,
+                        aspectRatio: viewModel.currentAspectRatio.widthToHeight,
+                        onRetake: {
+                            viewModel.retakePendingStrip()
+                        },
+                        onContinue: {
+                            viewModel.acceptPendingStripAndAdvance()
+                        },
+                        isLastStrip: pendingStrip.stripIndex == viewModel.config.stripCount - 1,
+                        showsReviewControls: viewModel.showsReviewControls,
+                        showsAutoAdvanceLabel: !viewModel.config.manualAdvanceAfterReview,
+                        autoAdvanceSeconds: Int(round(viewModel.reviewDuration))
+                    )
+                } else if viewModel.isSessionComplete {
+                    CaptureSummaryView(
+                        strips: viewModel.getCapturedStrips(),
+                        onRetake: { index in
+                            viewModel.retakeStrip(at: index)
+                        },
+                        onFinish: {
+                            finishCapture()
+                        },
+                        aspectRatio: viewModel.currentAspectRatio.widthToHeight,
+                        selectedFrameAssetName: $viewModel.selectedFrameAssetName,
+                        onCompositeRendered: { assets in
+                            viewModel.compositeAssetsForUpload = assets
+                        }
+                    )
+                } else {
+                    EmptyView()
+                }
                 
             case .error(let message):
                 errorOverlay(message: message)
             }
             
             // Bottom bar (cancel button)
-            VStack {
-                Spacer()
-                bottomBar
+            if !isReviewing {
+                VStack {
+                    Spacer()
+                    bottomBar
+                }
             }
         }
     }
@@ -175,7 +246,7 @@ struct CaptureView: View {
             
             // Recording badge when recording
             if case .recording = viewModel.stripState {
-                RecordingBadge()
+                ThemedRecordingIndicator()
             }
         }
         .padding(.horizontal, 24)
@@ -187,27 +258,11 @@ struct CaptureView: View {
     private var readyOverlay: some View {
         VStack {
             Spacer()
-            
-            Button {
+
+            ThemedActionButton("Tap to\nStart", icon: "camera.fill") {
                 viewModel.startCapture()
-            } label: {
-                VStack(spacing: 16) {
-                    ZStack {
-                        Circle()
-                            .stroke(theme.primary, lineWidth: 4)
-                            .frame(width: 100, height: 100)
-                        
-                        Circle()
-                            .fill(theme.primary)
-                            .frame(width: 80, height: 80)
-                    }
-                    
-                    Text("Tap to Start Recording")
-                        .font(.headline)
-                        .foregroundStyle(.white)
-                }
             }
-            
+
             Spacer()
                 .frame(height: 150)
         }
@@ -218,71 +273,43 @@ struct CaptureView: View {
     private func recordingOverlay(elapsed: TimeInterval, geometry: GeometryProxy) -> some View {
         VStack {
             Spacer()
-            
-            RecordingProgressView(
-                progress: elapsed / viewModel.config.videoDuration,
-                duration: viewModel.config.videoDuration,
-                elapsed: elapsed
-            )
-            
-            Text("Keep going!")
-                .font(.headline)
-                .foregroundStyle(.white)
-                .padding(.top, 16)
-            
+
+            // Hide small countdown when big countdown is showing
+            if viewModel.recordingCountdownRemaining == nil {
+                ThemedRecordingProgress(
+                    progress: elapsed / viewModel.config.videoDuration,
+                    duration: viewModel.config.videoDuration,
+                    elapsed: elapsed
+                )
+
+                ThemedRecordingEncouragement()
+            }
+
             Spacer()
                 .frame(height: 150)
         }
-    }
-    
-    // MARK: - Processing Overlay
-    
-    private var processingOverlay: some View {
-        ZStack {
-            Color.black.opacity(0.5)
-            
-            VStack(spacing: 16) {
-                ProgressView()
-                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                    .scaleEffect(1.5)
-                
-                Text("Processing...")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-            }
-        }
-        .ignoresSafeArea()
     }
     
     // MARK: - Error Overlay
     
     private func errorOverlay(message: String) -> some View {
         ZStack {
-            Color.black.opacity(0.7)
-            
+            themeComponents.makeErrorOverlayBackground()
+
             VStack(spacing: 24) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 50))
-                    .foregroundStyle(.yellow)
-                
+                ThemedErrorIcon()
+
                 Text("Something went wrong")
                     .font(.title2.bold())
-                    .foregroundStyle(.white)
-                
+                    .foregroundStyle(theme.accent)
+
                 Text(message)
                     .font(.body)
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(theme.accent.opacity(0.8))
                     .multilineTextAlignment(.center)
-                
-                Button {
-                    viewModel.retakeCurrentStrip()
-                } label: {
-                    Text("Try Again")
-                        .font(.headline)
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 32)
-                        .padding(.vertical, 14)
-                        .background(Capsule().fill(.white))
+
+                ThemedSecondaryActionButton("Try Again", icon: "arrow.counterclockwise") {
+                    viewModel.retryCurrentStrip()
                 }
             }
             .padding(32)
@@ -336,18 +363,80 @@ struct CaptureView: View {
         for strip in strips {
             appState.addCapturedStrip(strip)
         }
+
+        // Store selected frame ID for email collection
+        if let frameName = viewModel.selectedFrameAssetName {
+            appState.selectedFrameId = FrameOption.availableFrames.first { $0.frameName == frameName }?.id
+        } else {
+            appState.selectedFrameId = nil
+        }
+
+        guard let eventId = appState.selectedEvent?.id,
+              let session = appState.currentSession else {
+            appState.currentError = APIError.invalidResponse
+            appState.currentRoute = .idle
+            return
+        }
+
         appState.beginUpload()
+
+        Task { @MainActor in
+            do {
+                var compositeAssets: CompositeStripAssets? = nil
+
+                let footerText = theme.stripFooterText ?? appState.selectedEvent?.name ?? "FotoX"
+                if let prepared = viewModel.compositeAssetsForUpload {
+                    compositeAssets = prepared
+                } else {
+                    do {
+                        compositeAssets = try await StripCompositeRenderer.renderCompositeAssets(
+                            strips: strips,
+                            theme: theme,
+                            assets: themeAssets,
+                            footerText: footerText,
+                            customFrameAssetName: viewModel.selectedFrameAssetName,
+                            slotAspectRatio: viewModel.currentAspectRatio.widthToHeight
+                        )
+                    } catch {
+                        // Log but continue - composite is optional.
+                        print("Composite rendering failed: \(error)")
+                        compositeAssets = nil
+                    }
+                }
+                
+                try await services.uploadQueueWorker.enqueueAndStart(
+                    eventId: eventId,
+                    session: session,
+                    strips: strips,
+                    composite: compositeAssets,
+                    onProgress: { sessionId in
+                        if appState.currentSession?.sessionId == sessionId {
+                            appState.assetUploaded()
+                        }
+                    },
+                    onError: { sessionId, error in
+                        if sessionId.isEmpty || appState.currentSession?.sessionId == sessionId {
+                            appState.uploadFailed(error: error)
+                        }
+                    }
+                )
+                viewModel.compositeAssetsForUpload = nil
+            } catch let error as APIError {
+                appState.uploadFailed(error: error)
+            } catch {
+                appState.uploadFailed(error: .unknown(error))
+            }
+        }
     }
     
     private func cancelCapture() {
-        viewModel.cleanup()
+        viewModel.cleanup(deleteTemporaryFiles: true)
         appState.resetSession()
     }
 }
 
 #Preview {
-    CaptureView()
+    CaptureView(services: ServiceContainer())
         .environment(AppState())
         .withTheme(.default)
 }
-

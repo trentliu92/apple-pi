@@ -9,7 +9,7 @@ import Foundation
 
 /// Service for session-related API operations
 @MainActor
-final class SessionService: Sendable {
+final class SessionService: SessionServicing {
     private let apiClient: APIClient
     
     init(apiClient: APIClient) {
@@ -34,7 +34,7 @@ final class SessionService: Sendable {
     
     /// Uploads a video or photo asset to the session
     func uploadAsset(
-        sessionId: Int,
+        sessionId: String,
         fileData: Data,
         fileName: String,
         mimeType: String,
@@ -56,22 +56,20 @@ final class SessionService: Sendable {
     }
     
     /// Fetches the QR code image for a session
-    func fetchQRCode(sessionId: Int) async throws -> Data {
+    func fetchQRCode(sessionId: String) async throws -> Data {
         return try await apiClient.fetchData(Endpoints.qrCode(sessionId: sessionId))
     }
     
     /// Submits guest email for a session
-    func submitEmail(sessionId: Int, email: String) async throws -> EmailSubmissionResponse {
-        let request = EmailSubmissionRequest(email: email)
+    func submitEmail(sessionId: String, email: String, frameId: String?, eventId: Int?) async throws -> EmailSubmissionResponse {
+        let request = EmailSubmissionRequest(email: email, frameId: frameId, eventId: eventId)
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
-        
         let baseURL = await apiClient.baseURL
         guard var urlRequest = Endpoints.submitEmail(sessionId: sessionId).makeRequest(baseURL: baseURL) else {
             throw APIError.invalidURL
         }
         urlRequest.httpBody = try encoder.encode(request)
-        
         let data = try await performRequest(urlRequest)
         return try decoder.decode(EmailSubmissionResponse.self, from: data)
     }
@@ -93,4 +91,3 @@ final class SessionService: Sendable {
         return data
     }
 }
-
