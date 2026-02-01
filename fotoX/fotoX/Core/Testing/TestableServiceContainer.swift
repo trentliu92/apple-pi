@@ -13,13 +13,14 @@ import Foundation
 final class TestableServiceContainer: Sendable {
     
     // MARK: - Service Access
-    
-    /// Event service - real or mock based on configuration
-    let eventService: EventService
-    let sessionService: SessionService
+
+    /// Local services used when mocks are not enabled
+    let eventService: LocalEventService
+    let sessionService: LocalSessionService
     let themeService: ThemeService
-    let apiClient: APIClient
-    
+    let emailCollectionService: EmailCollectionService
+    let apiClient: APIClient?
+
     // Mock services (available when testing)
     private(set) var mockEventService: MockEventService?
     private(set) var mockSessionService: MockSessionService?
@@ -31,16 +32,19 @@ final class TestableServiceContainer: Sendable {
     
     init(useMocks: Bool = MockDataProvider.useMockData) {
         self.isMocking = useMocks
-        
-        let client = APIClient(baseURL: APIClient.defaultBaseURL)
-        self.apiClient = client
-        self.eventService = EventService(apiClient: client)
-        self.sessionService = SessionService(apiClient: client)
+
         self.themeService = ThemeService()
-        
+        self.eventService = LocalEventService()
+        self.emailCollectionService = EmailCollectionService()
+        self.sessionService = LocalSessionService(emailCollectionService: emailCollectionService)
+        self.apiClient = nil
+
         if useMocks {
             self.mockEventService = MockEventService()
             self.mockSessionService = MockSessionService()
+        } else {
+            self.mockEventService = nil
+            self.mockSessionService = nil
         }
     }
     
@@ -72,7 +76,7 @@ final class TestableServiceContainer: Sendable {
     
     /// Uploads an asset
     func uploadAsset(
-        sessionId: Int,
+        sessionId: String,
         fileData: Data,
         fileName: String,
         mimeType: String,
@@ -97,7 +101,7 @@ final class TestableServiceContainer: Sendable {
     }
     
     /// Fetches QR code
-    func fetchQRCode(sessionId: Int) async throws -> Data {
+    func fetchQRCode(sessionId: String) async throws -> Data {
         if let mock = mockSessionService {
             return try await mock.fetchQRCode(sessionId: sessionId)
         }
@@ -105,11 +109,10 @@ final class TestableServiceContainer: Sendable {
     }
     
     /// Submits email
-    func submitEmail(sessionId: Int, email: String) async throws -> EmailSubmissionResponse {
+    func submitEmail(sessionId: String, email: String, frameId: String?, eventId: Int?) async throws -> EmailSubmissionResponse {
         if let mock = mockSessionService {
-            return try await mock.submitEmail(sessionId: sessionId, email: email)
+            return try await mock.submitEmail(sessionId: sessionId, email: email, frameId: frameId, eventId: eventId)
         }
-        return try await sessionService.submitEmail(sessionId: sessionId, email: email)
+        return try await sessionService.submitEmail(sessionId: sessionId, email: email, frameId: frameId, eventId: eventId)
     }
 }
-

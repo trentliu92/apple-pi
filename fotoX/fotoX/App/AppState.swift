@@ -8,6 +8,7 @@
 import Foundation
 import SwiftUI
 import Observation
+import Sentry
 
 /// Central observable state for the app
 @Observable
@@ -35,7 +36,10 @@ final class AppState {
     
     /// Captured strips for current session
     var capturedStrips: [CapturedStrip] = []
-    
+
+    /// Selected frame ID for current session
+    var selectedFrameId: String?
+
     // MARK: - Upload Progress
     
     /// Total assets to upload
@@ -46,39 +50,50 @@ final class AppState {
     
     /// Current upload error (if any)
     var uploadError: APIError?
+
+    /// Composite photo data for the session
+    var compositePhotoData: Data?
+
+    /// Composite video URL for the session
+    var compositeVideoURL: URL?
     
     // MARK: - QR & Email
-    
-    /// QR code image data
-    var qrCodeData: Data?
     
     /// Email submission status
     var emailSubmitted: Bool = false
     
     // MARK: - UI State
-    
     /// Whether an API operation is in progress
     var isLoading: Bool = false
-    
     /// Current error to display
     var currentError: APIError?
-    
     /// Whether to show the settings sheet
     var showSettings: Bool = false
+    /// Whether to show the gallery sheet
+    var showGallery: Bool = false
+
+    /// Current layout orientation (updated from root view)
+    var layoutOrientation: LayoutOrientation = .portrait
+    // MARK: - Volume Button
+    /// Trigger for volume button press events (changes UUID to signal a press)
+    var volumeButtonTrigger: UUID?
+    /// Triggers a volume button action for the current route
+    func triggerVolumeButtonAction() {
+        volumeButtonTrigger = UUID()
+    }
     
     // MARK: - Configuration
     
-    /// Base URL for Pi API (persisted)
-    var piBaseURL: URL {
-        get {
-            if let urlString = UserDefaults.standard.string(forKey: "piBaseURL"),
-               let url = URL(string: urlString) {
-                return url
-            }
-            return APIClient.defaultBaseURL
-        }
-        set {
-            UserDefaults.standard.set(newValue.absoluteString, forKey: "piBaseURL")
+    /// Base URL for Worker (persisted)
+    var workerBaseURL: URL {
+        get { WorkerConfiguration.currentBaseURL() }
+        set { WorkerConfiguration.saveBaseURL(newValue) }
+    }
+
+    /// Capture aspect ratio setting (persisted)
+    var captureAspectRatioSetting: CaptureAspectRatio = WorkerConfiguration.currentCaptureAspectRatio() {
+        didSet {
+            WorkerConfiguration.saveCaptureAspectRatio(captureAspectRatioSetting)
         }
     }
     
@@ -99,6 +114,11 @@ final class AppState {
     var allStripsCaptured: Bool {
         capturedStrips.count >= 3
     }
+
+    /// Resolved aspect ratio for the current layout orientation
+    var resolvedCaptureAspectRatio: CaptureAspectRatio {
+        captureAspectRatioSetting.resolved(for: layoutOrientation)
+    }
     
     // MARK: - Actions
     
@@ -113,55 +133,50 @@ final class AppState {
     func startSession(with session: Session) {
         currentSession = session
         capturedStrips = []
+        emailSubmitted = false
         currentRoute = .capture(.capturingStrip(index: 0))
+
+        let breadcrumb = Breadcrumb(level: .info, category: "session")
+        breadcrumb.message = "Session started"
+        breadcrumb.data = [
+            "session_id": session.sessionId,
+            "event_id": selectedEvent?.id ?? 0
+        ]
+        SentrySDK.addBreadcrumb(breadcrumb)
     }
     
     /// Adds a captured strip
     func addCapturedStrip(_ strip: CapturedStrip) {
         capturedStrips.append(strip)
-        
-        if capturedStrips.count < 3 {
-            currentRoute = .capture(.reviewingStrip(index: strip.stripIndex))
-        } else {
-            currentRoute = .capture(.summary)
-        }
-    }
-    
-    /// Proceeds to next strip after review
-    func proceedToNextStrip() {
-        let nextIndex = capturedStrips.count
-        if nextIndex < 3 {
-            currentRoute = .capture(.capturingStrip(index: nextIndex))
-        } else {
-            currentRoute = .uploading
-        }
-    }
-    
-    /// Retakes the current strip
-    func retakeStrip(at index: Int) {
-        // Remove the strip if it exists
-        capturedStrips.removeAll { $0.stripIndex == index }
-        currentRoute = .capture(.capturingStrip(index: index))
     }
     
     /// Transitions to upload phase
     func beginUpload() {
-        totalAssetsToUpload = capturedStrips.count * 2 // video + photo per strip
+        // Calculate total assets based on upload mode
+        let uploadMode = WorkerConfiguration.currentUploadMode()
+        switch uploadMode {
+        case .all:
+            // Individual photos/videos (2 per strip) + composite photo/video if they exist
+            var count = capturedStrips.count * 2
+            if compositePhotoData != nil { count += 1 }
+            if compositeVideoURL != nil { count += 1 }
+            totalAssetsToUpload = count
+        case .compositeOnly:
+            // Just composite photo + composite video if they exist
+            var count = 0
+            if compositePhotoData != nil { count += 1 }
+            if compositeVideoURL != nil { count += 1 }
+            totalAssetsToUpload = count
+        }
         assetsUploaded = 0
         uploadError = nil
-        currentRoute = .uploading
+        emailSubmitted = false
+        currentRoute = .qrDisplay
     }
     
     /// Updates upload progress
     func assetUploaded() {
         assetsUploaded += 1
-    }
-    
-    /// Upload completed, transition to QR
-    func uploadCompleted(qrData: Data) {
-        qrCodeData = qrData
-        emailSubmitted = false
-        currentRoute = .qrDisplay
     }
     
     /// Upload failed
@@ -173,10 +188,12 @@ final class AppState {
     func resetSession() {
         currentSession = nil
         capturedStrips = []
+        selectedFrameId = nil
         totalAssetsToUpload = 0
         assetsUploaded = 0
         uploadError = nil
-        qrCodeData = nil
+        compositePhotoData = nil
+        compositeVideoURL = nil
         emailSubmitted = false
         currentRoute = .idle
     }
@@ -194,5 +211,12 @@ final class AppState {
     func clearError() {
         currentError = nil
     }
-}
 
+    /// Updates layout orientation from the current view size.
+    func updateLayoutOrientation(for size: CGSize) {
+        let nextOrientation: LayoutOrientation = size.width > size.height ? .landscape : .portrait
+        if layoutOrientation != nextOrientation {
+            layoutOrientation = nextOrientation
+        }
+    }
+}

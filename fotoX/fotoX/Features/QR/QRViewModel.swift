@@ -11,7 +11,7 @@ import Observation
 
 /// ViewModel for QR display and email submission
 @Observable
-final class QRViewModel {
+final class QRViewModel<SessionService: SessionServicing> {
     // MARK: - State
     
     /// QR code image
@@ -54,19 +54,15 @@ final class QRViewModel {
     
     /// Sets up the view model with session data
     @MainActor
-    func setup(qrData: Data?, session: Session?) {
+    func setup(session: Session?) {
         if let session = session {
             universalURL = session.universalURL
-        }
-        
-        if let qrData = qrData, !qrData.isEmpty {
-            qrImage = UIImage(data: qrData)
         }
     }
     
     /// Fetches QR code if not already loaded
     @MainActor
-    func fetchQRIfNeeded(sessionId: Int) async {
+    func fetchQRIfNeeded(sessionId: String) async {
         guard qrImage == nil else { return }
         
         isLoadingQR = true
@@ -98,26 +94,26 @@ final class QRViewModel {
     
     /// Submits the email
     @MainActor
-    func submitEmail(sessionId: Int) async {
+    func submitEmail(sessionId: String, frameId: String?, eventId: Int?) async {
         // Validate email
         guard !email.isEmpty else {
             emailError = "Please enter your email"
             return
         }
-        
+
         guard isEmailValid else {
             emailError = "Please enter a valid email address"
             return
         }
-        
+
         emailError = nil
         isSubmittingEmail = true
-        
+
         do {
             if let testable = testableServices {
-                _ = try await testable.submitEmail(sessionId: sessionId, email: email)
+                _ = try await testable.submitEmail(sessionId: sessionId, email: email, frameId: frameId, eventId: eventId)
             } else {
-                _ = try await sessionService.submitEmail(sessionId: sessionId, email: email)
+                _ = try await sessionService.submitEmail(sessionId: sessionId, email: email, frameId: frameId, eventId: eventId)
             }
             emailSubmitted = true
         } catch let error as APIError {
@@ -125,7 +121,7 @@ final class QRViewModel {
         } catch {
             emailError = "Failed to submit email"
         }
-        
+
         isSubmittingEmail = false
     }
     
@@ -134,4 +130,3 @@ final class QRViewModel {
         emailError = nil
     }
 }
-

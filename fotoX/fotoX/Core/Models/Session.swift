@@ -7,9 +7,9 @@
 
 import Foundation
 
-/// Represents a capture session created on the Pi
+/// Represents a capture session created on-device or remotely
 struct Session: Equatable, Sendable {
-    let sessionId: Int
+    let sessionId: String
     let publicToken: String
     let universalURL: String
 }
@@ -56,7 +56,14 @@ extension EmailSubmissionResponse: Codable {}
 /// Request body for email submission
 struct EmailSubmissionRequest: Sendable {
     let email: String
+    let frameId: String?
+    let eventId: Int?
 }
 
-extension EmailSubmissionRequest: Codable {}
-
+extension EmailSubmissionRequest: Codable {
+    nonisolated enum CodingKeys: String, CodingKey {
+        case email
+        case frameId = "frame_id"
+        case eventId = "event_id"
+    }
+}

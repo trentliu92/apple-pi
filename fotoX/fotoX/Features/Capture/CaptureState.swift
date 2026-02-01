@@ -20,17 +20,14 @@ enum StripCaptureState: Equatable, Sendable {
     
     /// Processing video, about to capture photo
     case processingVideo
-    
-    /// Short countdown before photo
-    case photoCountdown(remaining: Int)
-    
+
     /// Capturing photo
     case capturingPhoto
     
     /// Processing photo
     case processingPhoto
     
-    /// Strip complete, ready for review
+    /// Strip complete
     case complete
     
     /// Error occurred
@@ -41,23 +38,61 @@ enum StripCaptureState: Equatable, Sendable {
 struct CaptureConfiguration: Sendable {
     /// Duration of video recording in seconds
     let videoDuration: TimeInterval
-    
+
     /// Countdown before recording starts
     let countdownSeconds: Int
-    
-    /// Short countdown before photo capture
-    let photoCountdownSeconds: Int
-    
+
+    /// Countdown shown at the end of recording (overlaid on video)
+    let endOfRecordingCountdownSeconds: Int
+
     /// Total number of strips to capture
     let stripCount: Int
+
+    /// Review duration after each strip (seconds)
+    let stripReviewDuration: TimeInterval
+
+    /// Whether to auto-advance with minimal review UI
+    let autoAdvanceWithoutReview: Bool
+
+    /// Short preview duration when auto-advancing without review
+    let autoAdvancePreviewDuration: TimeInterval
+
+    /// Whether to require manual advance after review
+    let manualAdvanceAfterReview: Bool
+
+    init(
+        videoDuration: TimeInterval,
+        countdownSeconds: Int,
+        endOfRecordingCountdownSeconds: Int,
+        stripCount: Int,
+        stripReviewDuration: TimeInterval = WorkerConfiguration.defaultStripReviewDuration,
+        autoAdvanceWithoutReview: Bool = WorkerConfiguration.defaultAutoAdvanceWithoutReview,
+        autoAdvancePreviewDuration: TimeInterval = 1,
+        manualAdvanceAfterReview: Bool = WorkerConfiguration.defaultManualAdvanceAfterReview
+    ) {
+        self.videoDuration = videoDuration
+        self.countdownSeconds = countdownSeconds
+        self.endOfRecordingCountdownSeconds = endOfRecordingCountdownSeconds
+        self.stripCount = stripCount
+        self.stripReviewDuration = stripReviewDuration
+        self.autoAdvanceWithoutReview = autoAdvanceWithoutReview
+        self.autoAdvancePreviewDuration = autoAdvancePreviewDuration
+        self.manualAdvanceAfterReview = manualAdvanceAfterReview
+    }
     
     /// Default configuration
-    static let `default` = CaptureConfiguration(
-        videoDuration: 10,
-        countdownSeconds: 3,
-        photoCountdownSeconds: 1,
-        stripCount: 3
-    )
+    static var `default`: CaptureConfiguration {
+        CaptureConfiguration(
+            videoDuration: WorkerConfiguration.currentVideoDuration(),
+            countdownSeconds: 0,
+            endOfRecordingCountdownSeconds: WorkerConfiguration.currentCountdownSeconds(),
+            stripCount: 3,
+            stripReviewDuration: WorkerConfiguration.currentStripReviewDuration(),
+            autoAdvanceWithoutReview: WorkerConfiguration.autoAdvanceWithoutReview(),
+            autoAdvancePreviewDuration: 1,
+            manualAdvanceAfterReview: WorkerConfiguration.manualAdvanceAfterReview()
+        )
+    }
 }
 
 /// Represents the captured media for a single strip
@@ -67,4 +102,3 @@ struct CapturedStripMedia: Sendable {
     let photoData: Data
     let thumbnailData: Data?
 }
-
